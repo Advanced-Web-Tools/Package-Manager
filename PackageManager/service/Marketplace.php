@@ -50,21 +50,21 @@ final class Marketplace
         } finally { unlink($file); }
     }
 
-    public static function compatibility(): array
+    public static function compatibility(?string $version = null): array
     {
-        $version = defined('AWT_VERSION') ? AWT_VERSION : '';
+        $version ??= defined('AWT_VERSION') ? \installer\framework\FrameworkVersion::current() : '';
         return preg_match('/\A\d+(?:\.\d+){0,2}\z/', $version) && strlen($version) <= 32
             ? ['awt_current_version' => $version] : [];
     }
 
-    public function latest(int $id): array
+    public function latest(int $id, ?string $frameworkVersion = null): array
     {
-        return $this->get("/package/{$id}/latest", self::compatibility());
+        return $this->get("/package/{$id}/latest", self::compatibility($frameworkVersion));
     }
 
-    public function latestForPackage(int $id, string $name): array
+    public function latestForPackage(int $id, string $name, ?string $frameworkVersion = null): array
     {
-        $release = $this->latest($id);
+        $release = $this->latest($id, $frameworkVersion);
         if (($release['package_id'] ?? null) !== $id || ($release['name'] ?? null) !== $name
             || !is_int($release['id'] ?? null) || $release['id'] < 1 || !is_string($release['version'] ?? null)) {
             throw new RuntimeException('Marketplace returned an unexpected release.');

@@ -9,6 +9,7 @@ use Dashboard\api\widget\WidgetDefinition;
 use object\ObjectFactory;
 use PackageManager\automation\UpdateFramework;
 use PackageManager\automation\UpdatePackages;
+use PackageManager\cli\FrameworkUpdateCommand;
 use PackageManager\widgets\RecentPackageActions;
 use runtime\api\RuntimeLinkerAPI;
 use runtime\enums\ERuntimeFlags;
@@ -24,6 +25,7 @@ final class PackageManager extends RuntimeLinkerAPI
 
     public function main(): void
     {
+        $this->addCommand(new FrameworkUpdateCommand());
         $this->addAutomationJob(UpdatePackages::class);
         $this->addAutomationJob(UpdateFramework::class);
         $this->createLink('PackageManagerControllerAPI', '/runtime/PackageManagerControllerAPI.php');

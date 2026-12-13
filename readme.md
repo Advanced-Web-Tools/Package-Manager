@@ -55,9 +55,11 @@ Use **Browse** to search the Marketplace and install compatible packages directl
 
 ## Automatic updates
 
-Open **Packages → Updates** to connect packages with matching Marketplace storefronts, update all connected packages, or run the framework updater on demand.
+Open **Packages → Updates** to connect packages with matching Marketplace storefronts, update connected packages, or choose **Update framework and packages**. The coordinated update selects stable releases for the target AWT version and checks them against the installed dependency graph. It disables active packages that cannot run with that graph, including packages that depend on them. If a system package would be affected, the update stops before applying changes.
 
-In Settings Manager, open **Package Manager** and enable **Auto update packages**, **Auto update framework**, or both. Both settings start disabled. Package updates use the latest compatible stable release from each connected storefront. Framework updates use AWT's built-in updater.
+In Settings Manager, open **Package Manager** and enable **Auto update packages**, **Auto update framework**, or both. Both settings start disabled. **Auto update framework** runs the coordinated update. **Auto update packages** updates connected packages against the installed AWT version.
+
+To run the coordinated update from the command line, use `php /path/to/awt/awt package_framework_update`.
 
 Run `php /path/to/awt/awt automation run` every minute from the server's cron to dispatch AWT jobs. Both update jobs are due on the hour every two hours in AWT's PHP timezone. Run cron as the account with write access to the AWT installation.
 

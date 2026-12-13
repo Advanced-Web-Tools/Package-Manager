@@ -3,6 +3,7 @@
 namespace PackageManager\service;
 
 use admin\Admin;
+use installer\framework\FrameworkVersion;
 use package\dependency\Dependency;
 use package\facade\PackageFacade;
 use package\manifest\reader\ManifestReader;
@@ -22,6 +23,7 @@ final class MarketplaceInstallation
         private readonly Marketplace $marketplace = new Marketplace(),
         private readonly PackageArchive $archive = new PackageArchive(),
         private readonly Packages $packages = new Packages(),
+        private readonly ?string $frameworkVersion = null,
     ) {}
 
     public function install(
@@ -58,13 +60,8 @@ final class MarketplaceInstallation
     public function update(InstalledPackage $package, int $id, ?Admin $actor = null): ?InstalledPackage
     {
         if ($actor !== null) Access::administrator($actor);
-        try {
-            $latest = $this->marketplace->latestForPackage($id, $package->name);
-        } catch (RuntimeException $error) {
-            if ($error->getCode() === 404) return null;
-            throw $error;
-        }
-        if (version_compare($latest['version'], $package->version, '<=')) return null;
+        $latest = $this->newerRelease($package, $id);
+        if ($latest === null) return null;
 
         $versionId = $latest['id'];
         $release = $this->marketplace->get("/package/{$id}/versions/{$versionId}");
@@ -73,6 +70,40 @@ final class MarketplaceInstallation
             throw new RuntimeException('The Marketplace release changed while checking for updates.');
         }
         return $this->apply($release, (new PackageFacade())->getInstalled(), $package, $actor);
+    }
+
+    public function updateCandidate(InstalledPackage $package, int $id): ?array
+    {
+        $release = $this->newerRelease($package, $id);
+        if ($release === null) return null;
+
+        $versionId = $release['id'];
+        $entry = $this->marketplace->get("/package/manifest/{$id}", ['version_id' => $versionId]);
+        $this->verifyRelease($entry, $id, $versionId);
+        $manifest = $this->validateManifest($entry, $release);
+        if ($package->type !== $manifest['type'] || $package->system_package !== !empty($manifest['system_package'])) {
+            throw new RuntimeException('Marketplace changed the package type or system status for ' . $package->name . '.');
+        }
+        return ['manifest' => $manifest, 'source' => $this->marketplace->source($id, $versionId)];
+    }
+
+    private function newerRelease(InstalledPackage $package, int $id): ?array
+    {
+        try {
+            $release = $this->marketplace->latestForPackage($id, $package->name, $this->frameworkVersion);
+        } catch (RuntimeException $error) {
+            if ($error->getCode() === 404) return null;
+            throw $error;
+        }
+        return version_compare($release['version'], $package->version, '>') ? $release : null;
+    }
+
+    public function downloadCandidate(array $candidate, string $path): void
+    {
+        $this->marketplace->download($candidate['source'], $path);
+        if ($this->canonical($this->archive->inspect($path, true)) !== $this->canonical($candidate['manifest'])) {
+            throw new RuntimeException('Downloaded manifest differs from Marketplace for ' . $candidate['manifest']['name'] . '.');
+        }
     }
 
     private function apply(array $release, array $installed, ?InstalledPackage $current, ?Admin $actor, bool $downgradeConfirmed = false): InstalledPackage
@@ -176,11 +207,12 @@ final class MarketplaceInstallation
 
     private function checkCompatibility(array $data): void
     {
-        if (!defined('AWT_VERSION')) return;
+        $version = $this->frameworkVersion ?? (defined('AWT_VERSION') ? FrameworkVersion::current() : null);
+        if ($version === null) return;
         $minimum = $data['minimum_awt_version'] ?? null;
         $maximum = $data['maximum_awt_version'] ?? null;
-        if (!$minimum || version_compare(AWT_VERSION, $minimum, '<')
-            || ($maximum && version_compare(AWT_VERSION, $maximum, '>'))) {
+        if (!$minimum || version_compare($version, $minimum, '<')
+            || ($maximum && version_compare($version, $maximum, '>'))) {
             throw new RuntimeException($data['name'] . ' is incompatible with the running AWT version.');
         }
     }

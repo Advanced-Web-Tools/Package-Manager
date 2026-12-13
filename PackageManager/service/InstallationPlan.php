@@ -3,6 +3,7 @@
 namespace PackageManager\service;
 
 use admin\Admin;
+use installer\framework\FrameworkVersion;
 use package\dependency\Dependency;
 use package\facade\PackageFacade;
 use package\model\InstalledPackage;
@@ -29,7 +30,7 @@ final class InstallationPlan
         $this->discard();
         $token = bin2hex(random_bytes(24));
         $_SESSION['packagemanager_installation'] = ['token' => $token, 'expires' => time() + self::LIFETIME,
-            'root' => $manifest['name'], 'files' => [], 'skip' => false, 'actor' => $actor->getKey()];
+            'root' => $manifest['name'], 'files' => [], 'skip' => false, 'actor' => $actor->id];
         try {
             $stored = $this->directory() . '/' . bin2hex(random_bytes(16)) . '.zip';
             if (!copy($path, $stored)) { if (is_file($stored)) unlink($stored); throw new \RuntimeException('Unable to retain the uploaded archive for review.'); }
@@ -43,7 +44,7 @@ final class InstallationPlan
         Access::administrator($actor);
         $state = $_SESSION['packagemanager_installation'] ?? null;
         if (!$state) return null;
-        if ($state['expires'] < time() || $state['actor'] !== $actor->getKey()) {
+        if ($state['expires'] < time() || $state['actor'] !== $actor->id) {
             $this->discard();
             throw new \RuntimeException('This installation review expired. Choose the ZIP again.');
         }
@@ -148,7 +149,7 @@ final class InstallationPlan
     {
         Access::administrator($actor);
         $state = $_SESSION['packagemanager_installation'] ?? null;
-        if (!$state || $state['actor'] !== $actor->getKey() || !hash_equals($state['token'], $token)) {
+        if (!$state || $state['actor'] !== $actor->id || !hash_equals($state['token'], $token)) {
             throw new \RuntimeException('Installation review not found.');
         }
         $this->discard();
@@ -169,8 +170,7 @@ final class InstallationPlan
         if (!$installed && (file_exists($destination) || is_link($destination))) {
             throw new \RuntimeException('A package directory for ' . $manifest['name'] . ' already exists. Resolve it before installing.');
         }
-        if (defined('AWT_VERSION') && (version_compare(AWT_VERSION, $manifest['minimum_awt_version'], '<')
-            || (!empty($manifest['maximum_awt_version']) && version_compare(AWT_VERSION, $manifest['maximum_awt_version'], '>')))) {
+        if (defined('AWT_VERSION') && !FrameworkPackagePlan::compatible(FrameworkVersion::current(), $manifest)) {
             throw new \RuntimeException($manifest['name'] . ' is incompatible with this AWT version.');
         }
     }

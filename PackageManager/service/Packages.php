@@ -3,6 +3,7 @@
 namespace PackageManager\service;
 
 use admin\Admin;
+use installer\framework\FrameworkVersion;
 use package\dependency\Dependency;
 use package\facade\PackageFacade;
 use package\model\InstalledPackage;
@@ -127,8 +128,7 @@ final class Packages
                     $blockers[] = $dependency['name'] . ' ' . $dependency['version'] . ' (must be installed, compatible and enabled)';
                 }
             }
-            if (defined('AWT_VERSION') && (version_compare(AWT_VERSION, $package->minimum_awt_version, '<')
-                || ($package->maximum_awt_version && version_compare(AWT_VERSION, $package->maximum_awt_version, '>')))) {
+            if (defined('AWT_VERSION') && !FrameworkPackagePlan::compatible(FrameworkVersion::current(), $package->toArray())) {
                 throw new \InvalidArgumentException('This package is incompatible with the running AWT version.');
             }
         } else {
@@ -291,14 +291,19 @@ final class Packages
         return $direction > 0 ? 'update' : 'downgrade';
     }
 
-    private function installArchive(?Admin $actor, string $path, ?array $source = null, string $action = 'install'): InstalledPackage
+    public function applyFrameworkRelease(?Admin $actor, array $release, PackageVersionMover $mover): InstalledPackage
+    {
+        return $this->installArchive($actor, $release['path'], $release['source'], 'update', $mover);
+    }
+
+    private function installArchive(?Admin $actor, string $path, ?array $source = null, string $action = 'install', ?PackageVersionMover $mover = null): InstalledPackage
     {
         $manifest = null;
         $audit = $this->log->begin($actor, $source === null ? 'Uploaded archive' : 'Marketplace archive', $action);
         try {
             $manifest = $this->archive->inspect($path, $source !== null);
             if ($action === 'install' && $this->facade->getPackage($manifest['name'])) throw new \InvalidArgumentException('This package is already installed.');
-            $name = $this->archive->install($path, $source, $action !== 'install');
+            $name = $this->archive->install($path, $source, $action !== 'install', $mover);
             $package = $this->facade->getPackage($name) ?? throw new \RuntimeException('Installation finished but the package record could not be read.');
         } catch (\Throwable $error) {
             $this->log->finish($audit, 'failed', $error->getMessage(), $manifest['name'] ?? null);
@@ -309,7 +314,7 @@ final class Packages
         return $package;
     }
 
-    private function locked(callable $operation): mixed
+    public function locked(callable $operation): mixed
     {
         (new TransientStorage())->setPool('temp')->setSubPool('PackageManager');
         // Open one stable inode: replacing a lock file would let concurrent requests bypass it.

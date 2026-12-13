@@ -67,7 +67,7 @@ final class PackageArchive
         } finally { $zip->close(); }
     }
 
-    public function install(string $path, ?array $marketplaceSource = null, bool $replace = false): string
+    public function install(string $path, ?array $marketplaceSource = null, bool $replace = false, ?PackageVersionMover $deferredMover = null): string
     {
         $manifest = $this->inspect($path, $marketplaceSource !== null);
         $destination = rtrim(PACKAGES, '/') . '/' . str_replace(' ', '', $manifest['name']);
@@ -80,7 +80,7 @@ final class PackageArchive
         if ($content === false) throw new \RuntimeException('Unable to read the package upload.');
         $entry = $pool->createFile(bin2hex(random_bytes(16)), ETransientType::ARCHIVE, $content);
         $repository = $marketplaceSource === null ? new PackageRepository() : new MarketplacePackageRepository($marketplaceSource);
-        $mover = $replace ? new PackageVersionMover('', PACKAGES) : new PackageMover('', PACKAGES);
+        $mover = $deferredMover ?? ($replace ? new PackageVersionMover('', PACKAGES) : new PackageMover('', PACKAGES));
         try {
             $extractor = new Extractor(new ZipArchive(), $entry, dirname($entry->getPath()) . '/extract-');
             $installer = new PackageInstaller(
@@ -92,7 +92,7 @@ final class PackageArchive
             return $manifest['name'];
         } finally {
             try {
-                if ($mover instanceof PackageVersionMover) {
+                if ($deferredMover === null && $mover instanceof PackageVersionMover) {
                     $mover->finish(($repository->getPackage($manifest['name'])['version'] ?? null) === $manifest['version']);
                 }
             } finally {

@@ -31,9 +31,9 @@
         </section>
         <section class="card" aria-labelledby="pm-framework-update-title">
             <h2 class="h4" id="pm-framework-update-title">AWT framework</h2>
-            <p class="text-muted">Check for the latest AWT release and apply it with the framework updater.</p>
+            <p class="text-muted">Update AWT and connected packages together. Incompatible packages and packages that depend on them are disabled. The update stops if a system package would be disabled.</p>
             <div class="form-actions">
-                <button class="btn btn-outline-primary" name="operation" value="update-framework" type="submit">Update framework</button>
+                <button class="btn btn-outline-primary" name="operation" value="update-framework" type="submit">Update framework and packages</button>
             </div>
         </section>
     </form>

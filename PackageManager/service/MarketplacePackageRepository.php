@@ -2,9 +2,8 @@
 
 namespace PackageManager\service;
 
-use database\provider\DatabaseProvider;
+use dbms\facade\DataBase;
 use package\model\repository\PackageRepository;
-use PDO;
 use RuntimeException;
 
 final class MarketplacePackageRepository extends PackageRepository
@@ -16,7 +15,7 @@ final class MarketplacePackageRepository extends PackageRepository
 
     public function newPackage(array $data): ?int
     {
-        return (new DatabaseProvider())->transaction(function () use ($data): int {
+        return $this->database()->transaction(function () use ($data): int {
             $id = parent::newPackage($data);
             if (!$id) throw new RuntimeException('Could not register the Marketplace package.');
             $this->saveSource($id);
@@ -26,7 +25,7 @@ final class MarketplacePackageRepository extends PackageRepository
 
     public function updatePackage(int $id, array $data): bool
     {
-        return (new DatabaseProvider())->transaction(function () use ($id, $data): bool {
+        return $this->database()->transaction(function () use ($id, $data): bool {
             if (!parent::updatePackage($id, $data)) return false;
             $this->saveSource($id);
             return true;
@@ -39,28 +38,16 @@ final class MarketplacePackageRepository extends PackageRepository
             $this->insertSource($id);
             return;
         }
-        (new DatabaseProvider())->execute(
-            'UPDATE packagemanager_marketplace SET storefront_id = :storefront_id, release_id = :release_id,
-                latest_url = :latest_url, download_url = :download_url WHERE package_id = :package_id',
-            ['package_id' => $id] + $this->source,
-        )->closeCursor();
+        $this->database()->source('packagemanager_marketplace')->whereEquals('package_id', $id)->update($this->source);
     }
 
     public function insertSource(int $id): void
     {
-        (new DatabaseProvider())->execute(
-            'INSERT INTO packagemanager_marketplace (package_id, storefront_id, release_id, latest_url, download_url)
-                VALUES (:package_id, :storefront_id, :release_id, :latest_url, :download_url)',
-            ['package_id' => $id] + $this->source,
-        )->closeCursor();
+        $this->database()->source('packagemanager_marketplace')->insert(['package_id' => $id] + $this->source);
     }
 
     public static function find(int $id): ?array
     {
-        $statement = (new DatabaseProvider())->execute(
-            'SELECT * FROM packagemanager_marketplace WHERE package_id = :id', [':id' => $id],
-        );
-        try { return $statement->fetch(PDO::FETCH_ASSOC) ?: null; }
-        finally { $statement->closeCursor(); }
+        return (new DataBase())->source('packagemanager_marketplace')->whereEquals('package_id', $id)->first();
     }
 }
