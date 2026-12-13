@@ -65,7 +65,7 @@ $provider = new database\provider\DatabaseProvider();
 $provider->execute('CREATE TABLE awt_table (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, creator INTEGER)');
 $provider->execute('CREATE TABLE awt_table_structure (id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER, column_name TEXT, column_type TEXT)');
 $installer = new installer\framework\FrameworkInstallService();
-foreach (['migratePackageTable', 'migrateAdmin', 'migrateStorageTable'] as $method) (new ReflectionMethod($installer, $method))->invoke($installer);
+foreach (['migratePackageTable', 'migrateAdmin', 'migrateStorageTable'] as $method) (new ReflectionMethod($installer, $method))->invoke($installer, (new dbms\facade\DataBase())->schema());
 $provider->execute("INSERT INTO awt_admin (id, username, firstname, lastname, email, password, token, permission_level, profile_picture) VALUES (1, 'administrator', 'Admin', 'User', 'test@example.test', '', 'test-token', 0, NULL)");
 $_SESSION['admin'] = ['id' => 1, 'token' => 'test-token'];
 $actor = new admin\Admin();
@@ -185,7 +185,10 @@ $dependencyPackage->dependencies = [['name' => 'Missing', 'version' => '*']];
 check($service->dependencies($actor, $dependencyPackage)[0]['status'] === 'missing', 'Missing dependency status');
 check(str_ends_with(PackageManager\service\Packages::image($package, 'icon'), '/default_icon.webp'), 'Default package icon');
 check(str_ends_with(PackageManager\service\Packages::image($package, 'preview'), '/default_preview.webp'), 'Default package preview');
-check(!is_dir(dirname(__DIR__) . '/PackageManager/cli'), 'No duplicate package CLI commands');
+$frameworkCommand = new PackageManager\cli\FrameworkUpdateCommand();
+$frameworkCommand->execute($frameworkCommand->getCommand(), ['--invalid']);
+check($frameworkCommand->getCommand() === 'package_framework_update'
+    && str_contains($frameworkCommand->result(), 'php awt package_framework_update'), 'The coordinated CLI command has its own entry point');
 check(!str_contains(file_get_contents(dirname(__DIR__) . '/PackageManager/main.php'), 'CommandProvider'), 'No command provider registration');
 
 // Directory filtering keeps type 0 out without affecting dependency lookups.
@@ -378,12 +381,18 @@ $marketManifest = array_replace($base, ['name' => 'MarketRoot', 'dependencies' =
 ]]);
 zipPackage(ROOT . 'market-root.zip', $marketManifest);
 $marketNewManifest = array_replace($marketManifest, ['version' => '2.0.0']);
+$marketFrameworkManifest = array_replace($marketNewManifest, ['minimum_awt_version' => '27.3.0',
+    'dependencies' => [['name' => 'MarketDependency', 'version' => '>=2.0.0']]]);
+$marketFrameworkDependency = array_replace($marketDependency, ['version' => '2.0.0']);
 zipPackage(ROOT . 'market-new.zip', $marketNewManifest, ['new-only.php' => '<?php // New release file.']);
 zipPackage(ROOT . 'market-dependency.zip', $marketDependency);
+zipPackage(ROOT . 'market-framework-dependency.zip', $marketFrameworkDependency);
 $marketRelease = ['id' => 19, 'package_id' => 14, 'name' => 'MarketRoot', 'version' => $base['version'],
     'minimum_awt_version' => $base['minimum_awt_version'], 'maximum_awt_version' => null, 'published_at' => '2026-10-01'];
 $marketNewRelease = array_replace($marketRelease, ['id' => 21, 'version' => '2.0.0']);
+$marketFrameworkRelease = array_replace($marketNewRelease, ['id' => 24, 'minimum_awt_version' => '27.3.0']);
 $dependencyRelease = array_replace($marketRelease, ['id' => 20, 'package_id' => 15, 'name' => 'MarketDependency']);
+$frameworkDependencyRelease = array_replace($dependencyRelease, ['id' => 25, 'version' => '2.0.0']);
 $otherDependencyRelease = array_replace($dependencyRelease, ['id' => 22, 'package_id' => 16]);
 $otherAuthorRelease = array_replace($marketRelease, ['id' => 23, 'package_id' => 17, 'name' => 'Example']);
 $marketDependencies = ['dependencies' => [['name' => 'MarketDependency', 'constraint' => '*', 'ambiguous' => false, 'resolved' => $dependencyRelease]]];
@@ -394,6 +403,12 @@ $transport = new class ([
     $marketPrefix . '/package/search?awt_current_version=27.2.0&page=2' => ['items' => [$storefront($marketNewRelease), $storefront($otherDependencyRelease)], 'per_page' => 2, 'total' => 4],
     $marketPrefix . '/package/manifest/17?version_id=23' => $otherAuthorRelease + ['manifest' => array_replace($base, ['author' => 'Different publisher'])],
     $marketPrefix . '/package/14/latest?awt_current_version=27.2.0' => $marketNewRelease,
+    $marketPrefix . '/package/14/latest?awt_current_version=27.3.0' => $marketFrameworkRelease,
+    $marketPrefix . '/package/manifest/14?version_id=24' => $marketFrameworkRelease + ['manifest' => $marketFrameworkManifest],
+    $marketPrefix . '/package/14/versions/24/download' => ROOT . 'market-framework.zip',
+    $marketPrefix . '/package/15/latest?awt_current_version=27.3.0' => $frameworkDependencyRelease,
+    $marketPrefix . '/package/manifest/15?version_id=25' => $frameworkDependencyRelease + ['manifest' => $marketFrameworkDependency],
+    $marketPrefix . '/package/15/versions/25/download' => ROOT . 'market-framework-dependency.zip',
     $marketPrefix . '/package/14/versions/18' => $marketRelease + $marketDependencies,
     $marketPrefix . '/package/14/versions/19' => $marketRelease + $marketDependencies,
     $marketPrefix . '/package/14/versions/21' => $marketNewRelease + $marketDependencies,
@@ -479,21 +494,73 @@ check($bulkUpdates->updateAll($actor)['changed'] === 0, 'Manual bulk updates ski
 $service->change($actor, $localMarketPackage->id, 'remove');
 $service->change($actor, $marketDepPackage->id, 'remove');
 
-$frameworkRoot = ROOT . 'framework-fixture';
-mkdir($frameworkRoot);
+$rollbackFixture = 'bootstrap/framework-update-fixture.php';
+mkdir(ROOT . 'bootstrap');
+file_put_contents(ROOT . $rollbackFixture, 'before');
+$marketDepPackage = $service->install($actor, ROOT . 'market-dependency.zip', true);
+$localMarketPackage = $service->install($actor, ROOT . 'market-root.zip', true);
+(new PackageManager\service\MarketplacePackageRepository($market->source(14, 19)))->insertSource($localMarketPackage->id);
+(new PackageManager\service\MarketplacePackageRepository($market->source(15, 20)))->insertSource($marketDepPackage->id);
+foreach ([$marketDepPackage, $localMarketPackage] as $installedMarketPackage) {
+    $service->change($actor, $installedMarketPackage->id, 'enable');
+}
+$frameworkFixtures = [
+    ['name' => 'LegacyTool', 'maximum_awt_version' => '27.2.0', 'dependencies' => [['name' => 'MarketDependency', 'version' => '*']]],
+    ['name' => 'LegacyConsumer', 'dependencies' => [['name' => 'LegacyTool', 'version' => '*']]],
+    ['name' => 'LegacyIndirect', 'dependencies' => [['name' => 'LegacyConsumer', 'version' => '*']]],
+];
+foreach ($frameworkFixtures as $fixture) {
+    zipPackage(ROOT . 'framework-package.zip', array_replace($base, $fixture));
+    $installedFixture = $service->install($actor, ROOT . 'framework-package.zip', true);
+    $service->change($actor, $installedFixture->id, 'enable');
+}
+$protectedManifest = array_replace($base, ['name' => 'FrameworkSystemFixture', 'system_package' => true,
+    'dependencies' => [['name' => 'LegacyIndirect', 'version' => '*']]]);
+$protectedId = $facade->getRepository()->newPackage($protectedManifest);
 $releases = new class extends installer\framework\FrameworkReleaseSource {
     public function latestTag(): string { return '27.3.0'; }
-    public function tree(string $tag): array { return []; }
+    public function tree(string $tag): array
+    {
+        $bytes = $this->file($tag, '');
+        return [['path' => 'bootstrap/framework-update-fixture.php', 'type' => 'blob', 'mode' => '100644',
+            'sha' => sha1('blob ' . strlen($bytes) . "\0" . $bytes)]];
+    }
+    public function file(string $tag, string $path): string { return $tag === '27.3.0' ? 'after' : 'before'; }
 };
-$frameworkUpdates = new PackageManager\service\FrameworkUpdates(
-    new installer\framework\FrameworkUpdater($frameworkRoot, FRAMEWORK_STORAGE . 'framework-test.lock', $releases),
-);
+$frameworkUpdates = new PackageManager\service\FrameworkUpdates($releases, $transport);
+rejects(fn() => $frameworkUpdates->run($actor), 'FrameworkSystemFixture');
+check(!is_file(ROOT . '.awt-version') && $facade->getPackage('LegacyTool')->status,
+    'A protected transitive dependent blocks the framework update before changes');
+$facade->getRepository()->updatePackage($protectedId, array_replace($protectedManifest, ['dependencies' => []]));
+zipPackage(ROOT . 'market-framework.zip', $marketFrameworkManifest, ['update.php' => '<?php final class CoordinatedUpdateFailingHook implements \installer\interfaces\package\actions\IPostUpdate { public function postUpdate(int $packageId, string $packageName): void { throw new \RuntimeException("Coordinated update hook failed"); } }']);
+rejects(fn() => $frameworkUpdates->run($actor), 'Coordinated update hook failed');
+check(!is_file(ROOT . '.awt-version') && file_get_contents(ROOT . $rollbackFixture) === 'before'
+    && $facade->getPackage('MarketRoot')->version === '1.0.0' && !is_file(PACKAGES . 'MarketRoot/update.php')
+    && $facade->getPackage('MarketDependency')->version === '1.0.0'
+    && $facade->getPackage('LegacyIndirect')->status && $facade->getPackage('LegacyTool')->status,
+    'A package failure rolls back the framework, package files, versions and disabled statuses');
+zipPackage(ROOT . 'market-framework.zip', $marketFrameworkManifest, ['new-only.php' => '<?php // AWT 27.3 package']);
 $frameworkResult = $frameworkUpdates->run($actor);
 $latestAction = (new PackageManager\service\ActionLog())->history($actor)[0];
 check(str_contains($frameworkResult, 'Updated AWT from 27.2.0 to 27.3.0')
-    && trim(file_get_contents($frameworkRoot . '/.awt-version')) === '27.3.0'
-    && $latestAction['package_name'] === 'AWT' && $latestAction['account_name'] === 'administrator',
-    'Manual framework update uses the AWT updater and records the administrator');
+    && trim(file_get_contents(ROOT . '.awt-version')) === '27.3.0'
+    && $latestAction['package_name'] === 'MarketRoot' && $latestAction['account_name'] === 'administrator'
+    && $facade->getPackage('MarketRoot')->version === '2.0.0' && $facade->getPackage('MarketRoot')->status
+    && $facade->getPackage('MarketDependency')->version === '2.0.0'
+    && file_get_contents(ROOT . $rollbackFixture) === 'after',
+    'Coordinated update uses the target AWT version for package selection and installs a target-only release');
+check(str_contains($frameworkResult, 'LegacyIndirect, LegacyConsumer, LegacyTool')
+    && !$facade->getPackage('LegacyIndirect')->status && !$facade->getPackage('LegacyConsumer')->status
+    && !$facade->getPackage('LegacyTool')->status && $facade->getPackage('MarketDependency')->status,
+    'Disabling propagates through active dependents and keeps shared compatible dependencies enabled');
+$frameworkCommand = new PackageManager\cli\FrameworkUpdateCommand($frameworkUpdates);
+$frameworkCommand->execute($frameworkCommand->getCommand());
+check(str_contains($frameworkCommand->result(), 'Installed AWT 27.3.0'), 'The CLI repeats the coordinated update safely');
+unlink(ROOT . '.awt-version');
+foreach (['LegacyIndirect', 'LegacyConsumer', 'LegacyTool', 'MarketRoot'] as $name) {
+    $service->change($actor, $facade->getPackage($name)->id, 'remove');
+}
+$service->change($actor, $marketDepPackage->id, 'remove');
 
 $settings = PackageManager\service\UpdateSettings::class;
 $provider->execute('CREATE TABLE awt_setting (id INTEGER PRIMARY KEY, package_id INTEGER, name TEXT, value TEXT,
@@ -703,7 +770,7 @@ unlink(PACKAGES . 'Example/manifest.json');
 $controller->show(['package_id' => $package->id]);
 check(str_contains($controller->render(), 'Installation Date'), 'Actual controller renders database metadata without manifest file');
 check(!str_contains($controller->render(), 'Custom Field'), 'Controller omits disk-only metadata');
-(new database\DatabaseManager())->table('awt_package')->where(['id' => $package->id])->update(['description' => 'Database description takes precedence']);
+(new dbms\facade\DataBase())->source('awt_package')->whereEquals('id', $package->id)->update(['description' => 'Database description takes precedence']);
 $controller = (clone $factory)->create(); $controller->show(['package_id' => $package->id]);
 check(str_contains($controller->render(), 'Database description takes precedence'), 'Description uses current database value');
 
@@ -775,9 +842,9 @@ $_POST = [];
 
 $widget = new PackageManager\widgets\RecentPackageActions();
 check(count($widget->widget()->getBlockChildren()) >= 4, 'Administrator widget executes');
-(new database\DatabaseManager())->table('awt_admin')->where(['id' => 1])->update(['permission_level' => 1]);
+(new dbms\facade\DataBase())->source('awt_admin')->whereEquals('id', 1)->update(['permission_level' => 1]);
 rejects(fn() => (new PackageManager\widgets\RecentPackageActions())->widget(), 'permission 0');
-(new database\DatabaseManager())->table('awt_admin')->where(['id' => 1])->update(['permission_level' => 0]);
+(new dbms\facade\DataBase())->source('awt_admin')->whereEquals('id', 1)->update(['permission_level' => 0]);
 $item = new Dashboard\api\navigation\NavigationItem('Packages', '/dashboard/packages', permissionLevel: 0);
 check((new Dashboard\api\navigation\NavigationContainer([$item], '/', $restricted))->getNavigationItems() === [], 'Navigation hidden from restricted account');
 $route = (new router\Router('/dashboard/packages/action', 'action', clone $factory))->setMethod('POST');

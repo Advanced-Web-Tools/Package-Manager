@@ -2,23 +2,26 @@
 
 namespace PackageManager\migrations;
 
-use database\creator\ColumnCreator as C;
-use database\creator\TableWizard;
+use dbms\DBMS;
+use dbms\facade\Field;
+use dbms\interfaces\ISourceManager;
 
 final class CreateMarketplaceSources
 {
-    public static function up(int $packageId): void
+    public static function up(int $packageId, ?ISourceManager $schema = null): void
     {
-        $wizard = TableWizard::create($packageId);
-        if ($wizard->tableExists('packagemanager_marketplace')) return;
-        if (!$wizard
-            ->addColumn(C::INT('package_id')->primary()->foreignKey('awt_package', 'id', onDelete: 'CASCADE'))
-            ->addColumn(C::INT('storefront_id'))
-            ->addColumn(C::INT('release_id'))
-            ->addColumn(C::TEXT('latest_url'))
-            ->addColumn(C::TEXT('download_url'))
-            ->createTable('packagemanager_marketplace')) {
-            throw new \RuntimeException('Could not create the Marketplace source table.');
+        $schema ??= DBMS::configure()->open()->schema();
+        if ($schema->sourceExists('packagemanager_marketplace')) {
+            return;
         }
+
+        $schema->define('packagemanager_marketplace')->ownedBy($packageId)
+            ->field(Field::INT('package_id')->primary())
+            ->field(Field::INT('storefront_id'))
+            ->field(Field::INT('release_id'))
+            ->field(Field::TEXT('latest_url'))
+            ->field(Field::TEXT('download_url'))
+            ->foreignKey('fk_packagemanager_marketplace_package', ['package_id'], 'awt_package', ['id'], 'CASCADE')
+            ->create();
     }
 }
